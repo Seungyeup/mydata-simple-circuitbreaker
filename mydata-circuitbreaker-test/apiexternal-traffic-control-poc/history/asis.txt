@@ -1,0 +1,182 @@
+package mys.myd.myp.utils;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Properties;
+
+import org.apache.kafka.clients.producer.KafkaProducer;
+import org.apache.kafka.clients.producer.ProducerConfig;
+import org.apache.kafka.clients.producer.ProducerRecord;
+import org.apache.kafka.common.serialization.StringSerializer;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import bxm.common.annotaion.BxmCategory;
+import bxm.omm.root.IOmmObject;
+import shb.common.util.ShbSystemUtils;
+import shb.context.ShbApplicationContext;
+import shb.utils.ShbDtoUtils;
+import shb.utils.ShbOmmUtils;
+
+/**
+ * @file         mys.myd.myp.utils.MydKafkaProducer.java
+ * @filetype     java source file
+ * @brief        Kafka ProducerUtils
+ * @author       공통
+ * @version      0.1
+ * @history
+ * <pre>
+ * 
+ * ACKS 옵션
+ *    - ACKS_OPTION은 response를 전송 받는 기준을 설정합니다.
+ *      > 'all' 또는 '-1' : 통신O, 복제O -> 응답속도↓ 가용성↑
+ *      > '1' : 통신O, 로컬저장O -> 응답속도↑ 가용성↑
+ *      > '0' : 통신O, 로컬저장X -> 응답속도↑ 가용성↓
+ *  * </pre>
+ * 버전          성명                   일자              변경내용
+ * -------       ----------------       -----------       ----------------- 
+ * 0.1           공통                   2014. 11. 10.     신규 작성
+ * </pre> 
+ */
+@BxmCategory(logicalName = "KAFKA PRODUCER UTILS", description = "카프카발송")
+public class MydKafkaProducer {
+	
+	private static Logger logger = LoggerFactory.getLogger(MydKafkaProducer.class);
+
+	@SuppressWarnings("rawtypes")
+	private static KafkaProducer _kafkaProducer = null;
+
+	private static Properties _properties = new Properties();
+
+	static {
+		if (ShbApplicationContext.isOnlServerType()) { // 운영
+			_properties.put(ProducerConfig.BOOTSTRAP_SERVERS_CONFIG, "mypkf1p:9092,mypkf2p:9092,mypkf3p:9092");
+			_properties.put(ProducerConfig.MAX_REQUEST_SIZE_CONFIG, "10485760"); // producer 옵션 추가
+		}
+		else {
+			_properties.put(ProducerConfig.BOOTSTRAP_SERVERS_CONFIG, "mypkf1d:9092,mypkf2d:9092,mypkf3d:9092");
+			_properties.put(ProducerConfig.ACKS_CONFIG, "1"); // all
+			_properties.put(ProducerConfig.KEY_SERIALIZER_CLASS_CONFIG, 	StringSerializer.class.getName());
+			_properties.put(ProducerConfig.VALUE_SERIALIZER_CLASS_CONFIG, StringSerializer.class.getName());
+			_properties.put(ProducerConfig.MAX_BLOCK_MS_CONFIG, "5000");
+			_properties.put(ProducerConfig.MAX_REQUEST_SIZE_CONFIG, "10485760"); // producer 옵션 추가
+		}
+	}
+
+	@SuppressWarnings("rawtypes")
+	public static KafkaProducer getKafkaProducer() {
+		if (_kafkaProducer == null) {
+			_kafkaProducer = new KafkaProducer<>(_properties);
+		}
+
+		return _kafkaProducer;
+	}
+
+	/**
+	 * 카프카에 데이타를 전송한다.
+	 * @param topicName
+	 * @param key
+	 * @param omm
+	 */
+	public static void send(String topicName, IOmmObject omm) {
+		String jsonMessage = ShbOmmUtils.ommToJson(omm);
+		send(topicName, jsonMessage); 
+	}
+
+
+	/**
+	 * KEY 값을 생성한다. (카프카 OmmInDto를 사용 
+	 * @param key
+	 * @return
+	 */
+	public static String getKeyValue(IOmmObject value, IOmmObject key) {
+		ShbDtoUtils.copyProperties(value, key);
+		return ShbOmmUtils.ommToMsg(key, '-');
+	}
+	
+	/**
+	 * KEY OBJECT를 STRING으로 변환한다.
+	 * @param key
+	 * @return
+	 */
+	public static String getKeyValue(IOmmObject key) {
+		return ShbOmmUtils.ommToMsg(key, '-');
+	}
+	
+	/** 
+	 * 여러건을 KAFKA로 한번에 전송한다.
+	 * @param topicName
+	 * @param keys
+	 * @param omms
+	 */
+	public static void sendList(String topicName, List<?> omms) {
+		List<String>msgs = new ArrayList<>();
+		for (Object omm : omms) {
+			msgs.add(ShbOmmUtils.ommToJson((IOmmObject)omm));
+		}
+		send(topicName, msgs); 
+	}
+	
+	/**
+	 * KAFKA PRODUCER SEND METHOD
+	 * @param topicName
+	 * @param key
+	 * @param message
+	 */
+	@BxmCategory(logicalName = "KAFKA PRODUCER SEND METHOD", description = "카프카발송")
+	public static void send(String topicName, List<String> messages) {
+		
+		KafkaProducer<String, String>producer = null;
+		
+		try {
+			// 연결
+			producer = getKafkaProducer();
+			
+			for (int i = 0; i < messages.size(); i++) {
+
+				ProducerRecord<String, String> record = new ProducerRecord<String, String>(topicName, messages.get(i));
+				producer.send(record, new MydKafkaProducerOnCallback());
+			
+			} /* end of for */
+			
+			producer.flush();
+		
+		} catch (Exception e) {
+			logger.debug("KAFKA PRODUCER ERROR [{}]", e);
+		}
+	}
+
+	/**
+	 * 
+	 * @param topicName
+	 * @param key
+	 * @param message
+	 */
+	@BxmCategory(logicalName = "KAFKA PRODUCER SEND METHOD", description = "카프카발송")
+	public static void send(String topicName, String message) {
+		
+		KafkaProducer<String, String>producer = null;
+		
+		try {
+			// 카프카 연결
+			producer = getKafkaProducer();
+			
+			ProducerRecord<String, String> record = new ProducerRecord<String, String>(topicName, message);
+			
+			producer.send(record,  new MydKafkaProducerOnCallback());
+			producer.flush();
+			
+			logger.debug("KAFKA SEND Hostname - instance : {}", (ShbSystemUtils.getHostname()+"-"+System.getProperty("bxm.instance.name")));
+			logger.debug("KAFKA SEND [{}]", record);
+		
+		} catch (Exception e) {
+			logger.debug("KAFKA PRODUCER ERROR [{}]", e.fillInStackTrace());
+		}
+	}
+	
+	@Override
+	protected void finalize() {
+		_kafkaProducer.close();
+		_kafkaProducer = null;
+	}
+}
